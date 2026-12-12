@@ -1,11 +1,11 @@
 const DB_NAME = "posting-map-db";
 const DB_VERSION = 1;
 const STORE = "state";
-const APP_VERSION = "v55";
+const APP_VERSION = "v56";
 const ROUTE_API_SETTINGS_KEY = "route-api-settings";
 const HEADING_SMOOTHING_MS = 800;
 const HEADING_CAMERA_THRESHOLD = 12;
-const HEADING_CAMERA_INTERVAL_MS = 700;
+const FOLLOW_CAMERA_INTERVAL_MS = 2000;
 const CUSTOM_DELIVERY_COUNT_VALUE = "__custom";
 const MANUAL_BUILDING_SIZE_METERS = 10;
 const STATUS_LABELS = {
@@ -45,6 +45,7 @@ let followCameraBearing = null;
 let manualBuildingMode = false;
 let lastUiInteractionAt = 0;
 let lastHeadingCameraUpdateAt = 0;
+let lastFollowCameraUpdateAt = -Infinity;
 let panelDrag = null;
 let routeApiSettingsBusy = false;
 let routeApiKeySaved = false;
@@ -1091,8 +1092,9 @@ function updateCurrentLocation(position) {
   routePlanner?.onPosition(position);
 
   if (centerOnNextLocation || followLocationMode) {
+    const force = centerOnNextLocation;
     centerOnNextLocation = false;
-    moveMapToCurrentLocation(lngLat, followLocationMode ? 350 : 700);
+    moveMapToCurrentLocation(lngLat, followLocationMode ? 350 : 700, force);
     if (!followLocationMode) showToast("現在地へ移動しました");
   }
 }
@@ -1112,6 +1114,7 @@ function stopLocationWatch() {
   lastHeadingSampleAt = 0;
   lastCompassHeadingAt = 0;
   followCameraBearing = null;
+  lastFollowCameraUpdateAt = -Infinity;
   window.removeEventListener("deviceorientationabsolute", handleDeviceOrientation, true);
   window.removeEventListener("deviceorientation", handleDeviceOrientation, true);
   setFollowButtonActive(false);
@@ -1135,7 +1138,7 @@ function toggleFollowLocationMode() {
       startLocationWatch(true);
     } else if (currentLocationMarker) {
       const lngLat = currentLocationMarker.getLngLat();
-      moveMapToCurrentLocation([lngLat.lng, lngLat.lat], 500);
+      moveMapToCurrentLocation([lngLat.lng, lngLat.lat], 500, true);
     }
     showToast("現在地追従をONにしました");
   } else {
@@ -1228,7 +1231,7 @@ function getFollowCameraBearing() {
   const now = Date.now();
   if (!Number.isFinite(followCameraBearing) ||
       (Math.abs(headingDifference(currentHeading, followCameraBearing)) >= HEADING_CAMERA_THRESHOLD &&
-       now - lastHeadingCameraUpdateAt >= HEADING_CAMERA_INTERVAL_MS)) {
+       now - lastHeadingCameraUpdateAt >= FOLLOW_CAMERA_INTERVAL_MS)) {
     followCameraBearing = currentHeading;
     lastHeadingCameraUpdateAt = now;
   }
@@ -1243,7 +1246,10 @@ function updateLocationMarkerHeading() {
   if (hasHeading) element.style.setProperty("--location-heading", `${currentHeading - map.getBearing() - 90}deg`);
 }
 
-function moveMapToCurrentLocation(lngLat, duration) {
+function moveMapToCurrentLocation(lngLat, duration, force = false) {
+  const now = performance.now();
+  // Position and compass events share one camera-update budget.
+  if (followLocationMode && !force && now - lastFollowCameraUpdateAt < FOLLOW_CAMERA_INTERVAL_MS) return;
   const camera = {
     center: lngLat,
     zoom: Math.max(map.getZoom(), 17),
@@ -1253,6 +1259,7 @@ function moveMapToCurrentLocation(lngLat, duration) {
   if (followLocationMode) camera.offset = followLocationOffset();
   if (followLocationMode && headingMode && Number.isFinite(currentHeading)) camera.bearing = getFollowCameraBearing();
   map.easeTo(camera);
+  lastFollowCameraUpdateAt = now;
 }
 
 function followLocationOffset() {
@@ -1261,18 +1268,10 @@ function followLocationOffset() {
 
 function updateFollowBearingFromHeading() {
   if (!followLocationMode || !headingMode || !currentLocationMarker || !Number.isFinite(currentHeading)) return;
-  const previousBearing = followCameraBearing;
-  const bearing = getFollowCameraBearing();
-  if (bearing === previousBearing) return;
+  if (Number.isFinite(followCameraBearing) &&
+      Math.abs(headingDifference(currentHeading, followCameraBearing)) < HEADING_CAMERA_THRESHOLD) return;
   const lngLat = currentLocationMarker.getLngLat();
-  map.easeTo({
-    center: [lngLat.lng, lngLat.lat],
-    offset: followLocationOffset(),
-    bearing,
-    zoom: Math.max(map.getZoom(), 17),
-    duration: 500,
-    essential: true,
-  });
+  moveMapToCurrentLocation([lngLat.lng, lngLat.lat], 500);
 }
 
 function toggleManualBuildingMode() {

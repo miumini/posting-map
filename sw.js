@@ -1,4 +1,4 @@
-const CACHE_NAME = "posting-map-v55";
+const CACHE_NAME = "posting-map-v56";
 const APP_FILES = [
   "./",
   "./index.html",
